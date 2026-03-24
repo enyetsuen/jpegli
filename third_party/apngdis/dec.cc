@@ -896,7 +896,8 @@ Status DecodeImageAPNG(const Span<const uint8_t> bytes,
 
   while (!input.Eof()) {
     if (seen_iend) {
-      return JXL_FAILURE("Exuberant input after IEND chunk");
+      JXL_WARNING("Exuberant input after IEND chunk");
+      break;
     }
     Bytes chunk = input.ReadChunk();
     if (chunk.empty()) {
