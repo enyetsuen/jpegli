@@ -72,7 +72,8 @@ struct Args {
     cmdline->AddPositionalOption("INPUT", /* required = */ true, input_help,
                                  &file_in);
     cmdline->AddPositionalOption("OUTPUT", /* required = */ true,
-                                 "the compressed JPEG output file", &file_out);
+                                 "the compressed JPEG output file (use '-' for stdout)",
+                                 &file_out);
 
     cmdline->AddOptionFlag('\0', "disable_output",
                            "No output file will be written (for benchmarking)",
@@ -298,14 +299,19 @@ int CJpegliMain(int argc, const char* argv[]) {
   }
 
   if (!args.file_out && !args.disable_output) {
-    fprintf(stderr,
-            "No output file specified and --disable_output flag not passed.\n");
-    return EXIT_FAILURE;
+    // If no output file and not disabled, use stdout
+    args.file_out = "-";
   }
 
   if (args.disable_output && !args.quiet) {
     fprintf(stderr,
             "Encoding will be performed, but the result will be discarded.\n");
+  }
+
+  // Auto-enable quiet mode when outputting to stdout to avoid mixing
+  // status messages with binary data
+  if (args.file_out && strcmp(args.file_out, "-") == 0) {
+    args.quiet = true;
   }
 
   std::vector<uint8_t> input_bytes;
