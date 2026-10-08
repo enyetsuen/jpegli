@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -26,6 +27,43 @@
 
 namespace jpegli_tools {
 namespace {
+
+struct CropRect {
+  uint32_t x = 0;
+  uint32_t y = 0;
+  uint32_t width = 0;
+  uint32_t height = 0;
+};
+
+bool ParseCropSpec(const std::string& spec, CropRect* crop) {
+  if (spec.empty()) {
+    return true;
+  }
+  std::vector<std::string> parts;
+  size_t start = 0;
+  for (size_t i = 0; i <= spec.size(); ++i) {
+    if (i == spec.size() || spec[i] == ' ') {
+      if (i > start) {
+        parts.push_back(spec.substr(start, i - start));
+      }
+      start = i + 1;
+    }
+  }
+  if (parts.size() != 4) {
+    fprintf(stderr, "Crop spec must have 4 values: x y width height\n");
+    return false;
+  }
+  try {
+    crop->x = std::stoul(parts[0]);
+    crop->y = std::stoul(parts[1]);
+    crop->width = std::stoul(parts[2]);
+    crop->height = std::stoul(parts[3]);
+  } catch (...) {
+    fprintf(stderr, "Crop spec contains non-numeric values\n");
+    return false;
+  }
+  return true;
+}
 
 struct Args {
   void AddCommandLineOptions(CommandLineParser* cmdline) {
@@ -101,6 +139,11 @@ struct Args {
                             "How many times to compress. (For benchmarking).",
                             &num_reps, &ParseUnsigned, 1);
 
+    cmdline->AddOptionValue(
+        '\0', "crop", "x y w h",
+        "Crop picture with the given rectangle (x, y, width, height).",
+        &crop_spec, &ParseString);
+
     cmdline->AddOptionFlag('\0', "quiet", "Suppress informative output", &quiet,
                            &SetBooleanTrue, 1);
 
@@ -117,6 +160,7 @@ struct Args {
   jpegli::extras::JpegSettings settings;
   int quality = 90;
   size_t num_reps = 1;
+  std::string crop_spec;
   bool quiet = false;
   bool verbose = false;
   // References (ids) of specific options to check if they were matched.
@@ -147,6 +191,75 @@ bool ValidateArgs(const Args& args) {
     fprintf(stderr, "--fixed_code must be used together with -p 0\n");
     return false;
   }
+  if (!args.crop_spec.empty()) {
+    CropRect crop;
+    if (!ParseCropSpec(args.crop_spec, &crop)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool ApplyCrop(const CropRect& crop, jpegli::extras::PackedPixelFile* ppf) {
+  if (crop.width == 0 || crop.height == 0) {
+    fprintf(stderr, "Crop width and height must be positive\n");
+    return false;
+  }
+  if (crop.x + crop.width > ppf->info.xsize ||
+      crop.y + crop.height > ppf->info.ysize) {
+    fprintf(stderr,
+            "Crop rectangle (x=%u, y=%u, w=%u, h=%u) exceeds image bounds "
+            "(%u x %u)\n",
+            crop.x, crop.y, crop.width, crop.height, ppf->info.xsize,
+            ppf->info.ysize);
+    return false;
+  }
+
+  if (ppf->frames.empty()) {
+    fprintf(stderr, "No frames in image\n");
+    return false;
+  }
+
+  // Crop the main image in the first frame
+  jpegli::extras::PackedImage& img = ppf->frames[0].color;
+  uint8_t* buf = reinterpret_cast<uint8_t*>(img.pixels());
+  size_t pixel_stride = img.pixel_stride();
+  size_t new_stride = crop.width * pixel_stride;
+
+  // Copy cropped data
+  for (size_t y = 0; y < crop.height; ++y) {
+    size_t src_offset = (crop.y + y) * img.stride + crop.x * pixel_stride;
+    size_t dst_offset = y * new_stride;
+    memmove(&buf[dst_offset], &buf[src_offset], new_stride);
+  }
+
+  // Update image info
+  img.xsize = crop.width;
+  img.ysize = crop.height;
+  img.stride = new_stride;
+  img.pixels_size = crop.height * new_stride;
+  ppf->info.xsize = crop.width;
+  ppf->info.ysize = crop.height;
+
+  // Crop extra channels if present
+  for (auto& ec : ppf->frames[0].extra_channels) {
+    uint8_t* ec_buf = reinterpret_cast<uint8_t*>(ec.pixels());
+    size_t ec_pixel_stride = ec.pixel_stride();
+    size_t ec_new_stride = crop.width * ec_pixel_stride;
+
+    for (size_t y = 0; y < crop.height; ++y) {
+      size_t src_offset =
+          (crop.y + y) * ec.stride + crop.x * ec_pixel_stride;
+      size_t dst_offset = y * ec_new_stride;
+      memmove(&ec_buf[dst_offset], &ec_buf[src_offset], ec_new_stride);
+    }
+
+    ec.xsize = crop.width;
+    ec.ysize = crop.height;
+    ec.stride = ec_new_stride;
+    ec.pixels_size = crop.height * ec_new_stride;
+  }
+
   return true;
 }
 
@@ -215,6 +328,21 @@ int CJpegliMain(int argc, const char* argv[]) {
 
   if (!ValidateArgs(args) || !SetDistance(args, cmdline, &args.settings)) {
     return EXIT_FAILURE;
+  }
+
+  // Apply crop if specified
+  if (!args.crop_spec.empty()) {
+    CropRect crop;
+    if (!ParseCropSpec(args.crop_spec, &crop)) {
+      return EXIT_FAILURE;
+    }
+    if (!ApplyCrop(crop, &ppf)) {
+      return EXIT_FAILURE;
+    }
+    if (!args.quiet) {
+      fprintf(stderr, "Cropped to %ux%u at (%u, %u).\n", crop.width,
+              crop.height, crop.x, crop.y);
+    }
   }
 
   if (!args.quiet) {
